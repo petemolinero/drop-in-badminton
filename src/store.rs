@@ -47,7 +47,8 @@ CREATE TABLE IF NOT EXISTS players (
     found_via      TEXT    NOT NULL DEFAULT '',
     home           TEXT    NOT NULL DEFAULT '',
     auto_check_in  INTEGER NOT NULL DEFAULT 0,
-    link_group     INTEGER
+    link_group     INTEGER,
+    leader         INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
@@ -124,6 +125,7 @@ pub struct RawPlayer {
     pub found_via: String,
     pub from: String,
     pub auto_check_in: bool,
+    pub leader: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -305,6 +307,7 @@ impl Store {
             ("home", "ALTER TABLE players ADD COLUMN home TEXT NOT NULL DEFAULT ''"),
             ("auto_check_in", "ALTER TABLE players ADD COLUMN auto_check_in INTEGER NOT NULL DEFAULT 0"),
             ("link_group", "ALTER TABLE players ADD COLUMN link_group INTEGER"),
+            ("leader", "ALTER TABLE players ADD COLUMN leader INTEGER NOT NULL DEFAULT 0"),
         ] {
             if !columns.iter().any(|c| c == column) {
                 conn.execute_batch(ddl)?;
@@ -536,7 +539,7 @@ impl Store {
             }
         }
         let mut stmt = self.conn.prepare(
-            "SELECT id, name, skill, lifetime_games, found_via, home, auto_check_in, link_group FROM players WHERE archived = 0",
+            "SELECT id, name, skill, lifetime_games, found_via, home, auto_check_in, link_group, leader FROM players WHERE archived = 0",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(Player {
@@ -548,6 +551,7 @@ impl Store {
                 from: r.get(5)?,
                 auto_check_in: r.get(6)?,
                 link: r.get::<_, Option<i64>>(7)?.map(|l| l as u64),
+                leader: r.get(8)?,
             })
         })?;
         for p in rows {
@@ -585,16 +589,16 @@ impl Store {
 
     fn save_players(tx: &Transaction, players: &BTreeMap<PlayerId, Player>) -> rusqlite::Result<()> {
         let mut upsert = tx.prepare_cached(
-            "INSERT INTO players(id, name, skill, lifetime_games, archived, found_via, home, auto_check_in, link_group)
-             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8)
+            "INSERT INTO players(id, name, skill, lifetime_games, archived, found_via, home, auto_check_in, link_group, leader)
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(id) DO UPDATE SET name = excluded.name, skill = excluded.skill,
                  lifetime_games = excluded.lifetime_games, archived = 0,
                  found_via = excluded.found_via, home = excluded.home, auto_check_in = excluded.auto_check_in,
-                 link_group = excluded.link_group",
+                 link_group = excluded.link_group, leader = excluded.leader",
         )?;
         // A player added from the Players view is only kept once they have a name.
         for p in players.values().filter(|p| !p.name.trim().is_empty()) {
-            upsert.execute(params![p.id as i64, p.name, skill_to_str(p.skill), p.lifetime_games, p.found_via.trim(), p.from.trim(), p.auto_check_in, p.link.map(|l| l as i64)])?;
+            upsert.execute(params![p.id as i64, p.name, skill_to_str(p.skill), p.lifetime_games, p.found_via.trim(), p.from.trim(), p.auto_check_in, p.link.map(|l| l as i64), p.leader])?;
         }
         // Anyone no longer on the roster is archived, keeping their history.
         let ids: Vec<i64> = {
@@ -682,7 +686,7 @@ impl Store {
     /// player ever (archived ones too) and every session's attendance and games.
     pub fn everything(&self) -> rusqlite::Result<RawHistory> {
         let mut h = RawHistory::default();
-        let mut stmt = self.conn.prepare("SELECT id, name, skill, lifetime_games, found_via, home, auto_check_in FROM players")?;
+        let mut stmt = self.conn.prepare("SELECT id, name, skill, lifetime_games, found_via, home, auto_check_in, leader FROM players")?;
         h.players = stmt
             .query_map([], |r| {
                 Ok(RawPlayer {
@@ -693,6 +697,7 @@ impl Store {
                     found_via: r.get(4)?,
                     from: r.get(5)?,
                     auto_check_in: r.get(6)?,
+                    leader: r.get(7)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -802,9 +807,9 @@ impl Store {
     /// from the app state instead).
     pub fn update_archived_player(&mut self, p: &Player) -> rusqlite::Result<()> {
         self.conn.execute(
-            "UPDATE players SET name = ?2, skill = ?3, found_via = ?4, home = ?5, auto_check_in = ?6
+            "UPDATE players SET name = ?2, skill = ?3, found_via = ?4, home = ?5, auto_check_in = ?6, leader = ?7
              WHERE id = ?1 AND archived = 1",
-            params![p.id as i64, p.name, skill_to_str(p.skill), p.found_via.trim(), p.from.trim(), p.auto_check_in],
+            params![p.id as i64, p.name, skill_to_str(p.skill), p.found_via.trim(), p.from.trim(), p.auto_check_in, p.leader],
         )?;
         self.persist()
     }
@@ -929,6 +934,22 @@ mod tests {
         let ann = &store.load().unwrap().players[&1];
         assert_eq!((ann.from.as_str(), ann.found_via.as_str(), ann.auto_check_in), ("Leith", "A friend", true));
         assert_eq!(ann.link, Some(1));
+    }
+
+    #[test]
+    fn leaders_and_tonights_log_are_saved() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut state = AppState::default();
+        let ann = state.add_player("Ann", Skill::Advanced);
+        state.add_player("Bo", Skill::Beginner1);
+        state.players.get_mut(&ann).unwrap().leader = true;
+        state.session.changes.push(ManualChange { at_ms: 5, by: "Ann".into(), what: "Bo moved from Court 1 to Court 2".into() });
+        store.save(&mut state).unwrap();
+        let back = store.load().unwrap();
+        assert!(back.players[&ann].leader);
+        assert_eq!(back.players.values().filter(|p| p.leader).count(), 1);
+        assert_eq!(back.session.changes, state.session.changes);
+        assert!(store.everything().unwrap().players.iter().any(|p| p.leader && p.name == "Ann"));
     }
 
     #[test]

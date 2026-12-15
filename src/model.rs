@@ -94,6 +94,10 @@ pub struct Player {
     /// a link: whenever they're free at the same time they go on one court.
     #[serde(default)]
     pub link: Option<u64>,
+    /// Runs the night: changes outside the normal rotation are made in a
+    /// leader's name, and logged.
+    #[serde(default)]
+    pub leader: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -268,6 +272,19 @@ pub struct Session {
     pub day_ended_ms: Option<i64>,
     pub attendance: Vec<Attendance>,
     pub games: Vec<GameRecord>,
+    /// Changes made outside the normal rotation tonight (a player moved by
+    /// hand, a wait changed), and the leader who made each one.
+    pub changes: Vec<ManualChange>,
+}
+
+/// One change made outside the normal rotation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ManualChange {
+    /// Session time.
+    pub at_ms: i64,
+    /// The leader who made it ("" when nobody was marked as a leader).
+    pub by: String,
+    pub what: String,
 }
 
 impl Default for Session {
@@ -288,6 +305,7 @@ impl Default for Session {
             day_ended_ms: None,
             attendance: Vec::new(),
             games: Vec::new(),
+            changes: Vec::new(),
         }
     }
 }
@@ -414,6 +432,7 @@ impl AppState {
                 auto_check_in: false,
                 link: None,
                 from: String::new(),
+                leader: false,
             },
         );
         id

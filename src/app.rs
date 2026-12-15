@@ -32,6 +32,7 @@ mod gate;
 mod password;
 pub use gate::Gate;
 mod groups;
+mod manual;
 mod players_view;
 
 /// The dashboard sidebar's tabs.
@@ -187,6 +188,10 @@ pub struct DropInApp {
     rename_dialog: Option<(PlayerId, String, bool)>,
     /// The adjust-wait dialog: player, minutes typed, and whether it still needs focus.
     wait_dialog: Option<(PlayerId, String, bool)>,
+    /// A change outside the normal rotation, waiting for a leader to confirm it.
+    manual: Option<manual::ManualRequest>,
+    /// Tonight's log of changes outside the normal rotation is open.
+    log_open: bool,
     link_dialog: Option<groups::LinkDialog>,
     /// The waiting list's order this frame (to bracket linked players).
     waiting_order: Vec<PlayerId>,
@@ -265,6 +270,8 @@ impl DropInApp {
             pending: None,
             rename_dialog: None,
             wait_dialog: None,
+            manual: None,
+            log_open: false,
             link_dialog: None,
             waiting_order: Vec::new(),
             practice_dialog: None,
@@ -610,6 +617,8 @@ impl eframe::App for DropInApp {
         self.history_dialog(&ctx, &pal);
         self.rename_dialog_ui(&ctx, &pal);
         self.wait_dialog_ui(&ctx, &pal);
+        self.leader_dialog_ui(&ctx, &pal);
+        self.log_dialog(&ctx, &pal);
         self.link_dialog_ui(&ctx, &pal);
         self.practice_dialog_ui(&ctx, &pal);
         self.password_dialog_ui(&ctx, &pal);
@@ -746,6 +755,30 @@ impl DropInApp {
             if show.contains("lockit") {
                 // Only ever on a scratch copy (screenshots use their own data folder).
                 let _ = self.store.set_password("court-time-2026");
+            }
+            if show.contains("leaderask") || show.contains("changelog") {
+                let leaders: Vec<PlayerId> = self.state.players.keys().copied().take(3).collect();
+                for id in &leaders {
+                    self.state.players.get_mut(id).unwrap().leader = true;
+                }
+                let court = self.state.session.courts.first().and_then(|c| c[0]);
+                let deck = self.state.session.deck.get(1).and_then(|c| c[0]);
+                if let (Some(a), Some(b)) = (court, deck) {
+                    let target = Target::Slot(self.state.session.locate(b).unwrap());
+                    let what = self.describe_move(a, target).unwrap_or_default();
+                    if show.contains("changelog") {
+                        let now = self.state.now();
+                        let by = self.state.name(leaders[0]).to_owned();
+                        let wait = format!("{}'s wait changed to 25 minutes", self.state.name(b));
+                        self.state.session.changes = vec![
+                            ManualChange { at_ms: now - 40 * 60_000, by: by.clone(), what: wait },
+                            ManualChange { at_ms: now - 12 * 60_000, by: self.state.name(leaders[1]).to_owned(), what },
+                        ];
+                        self.log_open = true;
+                    } else {
+                        self.ask_leader(what, manual::Manual::Move(a, target));
+                    }
+                }
             }
             if show.contains("practicedialog") {
                 self.open_practice_dialog();
@@ -1158,6 +1191,15 @@ impl DropInApp {
                 .clicked()
             {
                 self.open_history();
+            }
+            let changes = self.state.session.changes.len();
+            let tip = match changes {
+                0 => "Tonight's log: players moved by hand and waits changed (none yet)".to_owned(),
+                1 => "Tonight's log: 1 change outside the normal rotation".to_owned(),
+                n => format!("Tonight's log: {n} changes outside the normal rotation"),
+            };
+            if widgets::ribbon_button(ui, pal, icon::ARROW_SWAP, "Log", self.log_open).on_hover_text(tip).clicked() {
+                self.log_open = true;
             }
             if widgets::ribbon_button(ui, pal, icon::SETTINGS, "Settings", self.settings_open).clicked() {
                 self.settings_open = true;
@@ -1776,6 +1818,11 @@ impl DropInApp {
             .find(|(r, _)| r.contains(pos))
             .map(|(_, t)| *t);
         if let Some(target) = target {
+            // Outside the normal rotation: a leader confirms it first.
+            if let Some(what) = self.describe_move(pid, target) {
+                self.ask_leader(what, manual::Manual::Move(pid, target));
+                return;
+            }
             let now = self.state.now();
             self.state.move_player(pid, target, now);
             // Settle the chip from where it was dropped.
@@ -2490,6 +2537,7 @@ impl DropInApp {
             let glyph = match title {
                 "Settings" => icon::SETTINGS,
                 "History" => icon::HISTORY,
+                "Log" => icon::ARROW_SWAP,
                 "Rename player" => icon::EDIT,
                 "Roster" => icon::GROUP,
                 _ => icon::SHUTTLE_F,
@@ -3196,7 +3244,7 @@ impl DropInApp {
             bullets: vec![
                 start,
                 next.into(),
-                "Drag a name to swap players or move them; drop on Waiting to take someone off.".into(),
+                "Drag a name to swap players or move them; drop on Waiting to take someone off. Moves between groups ask which leader is making them, and go in the Log.".into(),
                 "The time under a name is since they last played — 0m while they're on court.".into(),
                 "Taken off a court before time's up (or Next round)? They keep their earlier wait and the game doesn't count.".into(),
                 "Right-click anyone, anywhere: send to waiting, break, check out, skill, rename, delete.".into(),
@@ -3351,8 +3399,8 @@ impl DropInApp {
                     self.act(ctx, format!("{name} checked in"), |s| s.check_in(id, now));
                 } else if presence.is_some_and(|p| p.resting) {
                     self.act(ctx, format!("{name} is back in the queue"), |s| s.set_resting(id, false, now));
-                } else {
-                    self.act(ctx, format!("{name} sent to waiting"), |s| s.move_player(id, Target::Pool, now));
+                } else if let Some(what) = self.describe_move(id, Target::Pool) {
+                    self.ask_leader(what, manual::Manual::Move(id, Target::Pool));
                 }
             }
             PlayerAction::Break => {
@@ -3549,9 +3597,8 @@ impl DropInApp {
             });
         if save {
             if let Some(mins) = buf.trim().parse::<i64>().ok().filter(|m| (0..=24 * 60).contains(m)) {
-                let now = self.state.now();
                 let label = if mins == 1 { "1 minute".to_owned() } else { format!("{mins} minutes") };
-                self.act(ctx, format!("{name} has now waited {label}"), |s| s.set_wait(id, mins * 60_000, now));
+                self.ask_leader(format!("{name}'s wait changed to {label}"), manual::Manual::Wait(id, mins * 60_000));
                 return;
             }
             self.wait_dialog = Some((id, buf, false));

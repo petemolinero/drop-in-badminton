@@ -20,6 +20,7 @@ pub(super) enum Col {
     From,
     FoundVia,
     AutoCheckIn,
+    Leader,
     PlaysWith,
     Sessions,
     Games,
@@ -31,13 +32,14 @@ pub(super) enum Col {
 }
 
 impl Col {
-    const ALL: [Col; 14] = [
+    const ALL: [Col; 15] = [
         Col::Name,
         Col::Skill,
         Col::Status,
         Col::From,
         Col::FoundVia,
         Col::AutoCheckIn,
+        Col::Leader,
         Col::PlaysWith,
         Col::Sessions,
         Col::Games,
@@ -56,6 +58,7 @@ impl Col {
             Col::From => "From",
             Col::FoundVia => "Found us via",
             Col::AutoCheckIn => "Auto check-in",
+            Col::Leader => "Leader",
             Col::PlaysWith => "Plays with",
             Col::Sessions => "Sessions",
             Col::Games => "Games",
@@ -76,6 +79,7 @@ impl Col {
             Col::From => 150.0,
             Col::FoundVia => 150.0,
             Col::AutoCheckIn => 124.0,
+            Col::Leader => 96.0,
             Col::PlaysWith => 170.0,
             Col::Sessions => 96.0,
             Col::Games => 80.0,
@@ -343,6 +347,7 @@ impl DropInApp {
                         from: s.from.clone(),
                         auto_check_in: s.auto_check_in,
                         link: None,
+                        leader: s.leader,
                     },
                 };
                 rows.push(Row {
@@ -431,6 +436,7 @@ impl DropInApp {
                 Col::From => self.text_cell(ui, pal, row, cell, Field::From),
                 Col::FoundVia => self.text_cell(ui, pal, row, cell, Field::FoundVia),
                 Col::AutoCheckIn => self.auto_cell(ui, pal, row, cell),
+                Col::Leader => self.leader_cell(ui, pal, row, cell),
                 Col::PlaysWith => self.plays_with_cell(ui, pal, row, cell),
                 Col::Sessions => text(if s.sessions > 0 { s.sessions.to_string() } else { none() }, ink),
                 Col::Games => text(if s.games > 0 { s.games.to_string() } else { none() }, ink),
@@ -604,6 +610,27 @@ impl DropInApp {
         }
     }
 
+    /// Leaders: changes outside the normal rotation are made in their name.
+    fn leader_cell(&mut self, ui: &mut Ui, pal: &Palette, row: &Row, cell: Rect) {
+        let mut on = row.player.leader;
+        let area = Rect::from_min_size(pos2(cell.left() + CELL_PAD, cell.center().y - 11.0), vec2(44.0, 22.0));
+        let resp = ui.put(area, |ui: &mut Ui| widgets::switch(ui, pal, &mut on));
+        let resp = resp.on_hover_text("Leaders confirm changes made outside the normal rotation, such as moving a player by hand");
+        if !resp.changed() {
+            return;
+        }
+        if row.status == Status::Archived {
+            let edited = Player { leader: on, ..row.player.clone() };
+            if let Err(err) = self.store.update_archived_player(&edited) {
+                eprintln!("drop-in-badminton: couldn't change leader: {err}");
+            }
+            self.save_gen += 1;
+        } else if let Some(p) = self.state.players.get_mut(&row.id) {
+            p.leader = on;
+            self.dirty = true;
+        }
+    }
+
     fn status_cell(&mut self, ui: &mut Ui, pal: &Palette, row: &Row, cell: Rect) {
         let (bg, fg, glyph) = match row.status {
             Status::Active => (pal.success_subtle, pal.success_fg, icon::CHECK_CIRCLE),
@@ -657,13 +684,14 @@ impl DropInApp {
     }
 }
 
-const CSV_HEADER: [&str; 16] = [
+const CSV_HEADER: [&str; 17] = [
     "Name",
     "Skill level",
     "Status",
     "From",
     "Found us via",
     "Auto check-in",
+    "Leader",
     "Plays with",
     "Sessions",
     "Games",
@@ -690,6 +718,7 @@ fn csv_row(r: &Row, names: &HashMap<PlayerId, String>) -> Vec<String> {
         r.player.from.clone(),
         r.player.found_via.clone(),
         if r.player.auto_check_in { "Yes" } else { "No" }.to_owned(),
+        if r.player.leader { "Yes" } else { "No" }.to_owned(),
         r.plays_with.clone(),
         count(s.sessions),
         count(s.games),
@@ -712,6 +741,7 @@ fn compare(col: Col, a: &Row, b: &Row) -> std::cmp::Ordering {
         Col::From => a.player.from.to_lowercase().cmp(&b.player.from.to_lowercase()),
         Col::FoundVia => a.player.found_via.to_lowercase().cmp(&b.player.found_via.to_lowercase()),
         Col::AutoCheckIn => a.player.auto_check_in.cmp(&b.player.auto_check_in),
+        Col::Leader => a.player.leader.cmp(&b.player.leader),
         Col::PlaysWith => a.plays_with.to_lowercase().cmp(&b.plays_with.to_lowercase()),
         Col::Sessions => x.sessions.cmp(&y.sessions),
         Col::Games => x.games.cmp(&y.games),

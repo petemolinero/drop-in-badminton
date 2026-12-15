@@ -98,6 +98,14 @@ someone swaps you), from the waiting list or roster into a slot, or back onto
 the waiting list to send them back. Anyone you pull off Up next by hand sits out
 until the next round, so they don't get placed straight back.
 
+**Leaders and the log.** Turn on **Leader** for the people who run the night
+(in Players). Anything that changes the order by hand (moving a player onto or
+off a court or Up next, swapping two groups' players, or changing someone's
+wait) first asks which leader is making the change, then goes in tonight's
+**Log** (in the ribbon). Swapping players within one court or group only
+changes the teams, so it isn't asked about or logged. Undo takes the entry
+back out.
+
 ## Rotation rules
 
 - The waiting pool is ordered by wall-clock time since each player last came off

@@ -17,6 +17,7 @@ pub struct PlayerStats {
     pub found_via: String,
     pub from: String,
     pub auto_check_in: bool,
+    pub leader: bool,
     /// Sessions they checked in to.
     pub sessions: u32,
     pub games: u32,
@@ -73,6 +74,7 @@ impl Stats {
                     found_via: p.found_via.clone(),
                     from: p.from.clone(),
                     auto_check_in: p.auto_check_in,
+                    leader: p.leader,
                     ..Default::default()
                 };
                 (p.id, stats)
@@ -182,7 +184,7 @@ mod tests {
     use crate::store::{RawGame, RawPlayer};
 
     fn player(id: PlayerId, name: &str) -> RawPlayer {
-        RawPlayer { id, name: name.into(), skill: Skill::Beginner2, lifetime_games: 0, found_via: String::new(), from: String::new(), auto_check_in: false }
+        RawPlayer { id, name: name.into(), skill: Skill::Beginner2, lifetime_games: 0, found_via: String::new(), from: String::new(), auto_check_in: false, leader: false }
     }
 
     #[test]
